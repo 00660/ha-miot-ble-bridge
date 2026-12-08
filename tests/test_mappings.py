@@ -25,6 +25,14 @@ class MappingTests(unittest.TestCase):
         self.light = models.get_model("careco.nlight.o654")
         self.cooler = models.get_model("xiaomi.cooler.r02p")
 
+    def test_pop2_presence_maps_binary_on_to_six_not_one(self):
+        prop = models.get_model("rhj.sensor_occupy.l730d").property_by_key["2.1078"]
+        mapping = {"source": "entity", "entity_id": "binary_sensor.presence"}
+        self.assertEqual(mappings.read_entity_value(prop, state("on"), mapping), 6)
+        self.assertEqual(mappings.read_entity_value(prop, state("off"), mapping), 0)
+        self.assertEqual(mappings.read_entity_value(prop, state("on"), {**mapping, "value_map": {"on": 5}}), 5)
+
+
     def test_light_brightness_uses_percentage_in_both_directions(self):
         prop = self.light.property_by_key["7.2"]
         mapping = {"source": "entity", "entity_id": "light.test"}

@@ -102,6 +102,7 @@ def automatic_value_map(prop, state, mapping: dict[str, Any]) -> dict[str, Any]:
         domain = mapping["entity_id"].partition(".")[0]
         if domain in {"binary_sensor", "switch", "input_boolean"}:
             pairs = {
+                "presence": ({"无人"}, {"有人"}),
                 "smoke_status": ({"正常"}, {"烟雾告警", "告警"}),
                 "light_degree": ({"暗"}, {"亮", "明亮"}),
                 "charging": ({"未充电", "不充电"}, {"充电中", "正在充电", "充电"}),

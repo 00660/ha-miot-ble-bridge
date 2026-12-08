@@ -50,18 +50,22 @@ EXPECTED_MODELS = {
     "yunmi.kettle.v13": 0x1809,
     "xiaomi.diffuser.xwczxf": 0x39E6,
     "xiaomi.cooler.r02p": 0x52AA,
+    "linp.sensor_occupy.es2": 0x50FB,
+    "rhj.sensor_occupy.l730d": 0x5BBA,
+    "linp.sensor_ht.ks2bb": 0x520B,
+    "miaomiaoce.airm.co2": 0x6BDF,
 }
 
 
 class CatalogTests(unittest.TestCase):
-    def test_all_34_upstream_pids_have_distinct_real_model_keys(self):
+    def test_all_38_ported_pids_have_distinct_real_model_keys(self):
         self.assertEqual({key: value.pid for key, value in models.MODEL_CATALOG.items()}, EXPECTED_MODELS)
-        self.assertEqual(len({model.pid for model in models.MODEL_CATALOG.values()}), 34)
+        self.assertEqual(len({model.pid for model in models.MODEL_CATALOG.values()}), 38)
         self.assertEqual(models.DEFAULT_MODEL, "xiaomi.sensor_occupy.03")
 
     def test_unverified_psk_and_mesh_are_excluded_from_normal_choices(self):
         available = {model.model for model in models.AVAILABLE_MODELS}
-        self.assertEqual(len(available), 32)
+        self.assertEqual(len(available), 36)
         self.assertNotIn("zimi.mosq.v1", available)
         self.assertNotIn("MJDP003", available)
         for key in ("zimi.mosq.v1", "MJDP003"):
@@ -295,6 +299,42 @@ class PropertyValidationTests(unittest.TestCase):
 
 
 class BeaconVectorTests(unittest.TestCase):
+    def test_new_upstream_sensor_vectors_are_model_specific(self):
+        vectors = (
+            ("linp.sensor_occupy.es2", 0x484E, 1, "01"),
+            ("linp.sensor_occupy.es2", 0x484F, 12, "0c"),
+            ("linp.sensor_occupy.es2", 0x4850, 3, "03"),
+            ("rhj.sensor_occupy.l730d", 0x484E, 6, "06"),
+            ("rhj.sensor_occupy.l730d", 0x484F, 2, "02"),
+            ("linp.sensor_ht.ks2bb", 0x4801, 25.6, "cdcccc41"),
+            ("linp.sensor_ht.ks2bb", 0x4802, 56, "38"),
+            ("linp.sensor_ht.ks2bb", 0x5003, 88, "58"),
+            ("miaomiaoce.airm.co2", 0x4C1D, 800, "2003"),
+            ("miaomiaoce.airm.co2", 0x4C08, 55, "00005c42"),
+            ("miaomiaoce.airm.co2", 0x5003, 95, "5f"),
+        )
+        for model_id, object_id, value, expected in vectors:
+            with self.subTest(model=model_id, object=object_id):
+                self.assertEqual(models.get_model(model_id).beacon_by_id[object_id].encode(value).hex(), expected)
+
+    def test_new_sensors_follow_spec_bounds_and_verified_gateway_event_ids(self):
+        pop2 = models.get_model("rhj.sensor_occupy.l730d")
+        self.assertEqual(pop2.property_by_key["2.1005"].validate(12000), 12000)
+        self.assertNotIn("4.1003", pop2.property_by_key)
+        self.assertFalse(pop2.property_by_key["0.3"].spec_visible)
+        self.assertEqual(pop2.beacon_by_id[0x100A].property_key, "0.3")
+        ks2 = models.get_model("linp.sensor_ht.ks2bb")
+        self.assertEqual([(event.siid, event.eiid, event.beacon_id, event.encode({})) for event in ks2.events],
+                         [(5, 1012, 0x560C, b"\x01"), (5, 1013, 0x560D, b"\x01"), (5, 1014, 0x560E, b"\x01")])
+        with self.assertRaises(ValueError):
+            ks2.property_by_key["2.1002"].validate(100)
+        co2 = models.get_model("miaomiaoce.airm.co2")
+        self.assertEqual({prop.key for prop in co2.properties}, {"3.1001", "3.1008", "3.1029", "4.1003"})
+        self.assertFalse(co2.connectable)
+        self.assertTrue(co2.limitations)
+        with self.assertRaises(ValueError):
+            co2.property_by_key["3.1029"].validate(550)
+
     def test_legacy_scaled_and_new_float_beacons_match_upstream_vectors(self):
         vectors = (
             ("miaomiaoce.sensor_ht.t2", 0x1004, 25.6, "0001"),
@@ -321,12 +361,16 @@ class BeaconVectorTests(unittest.TestCase):
             with self.subTest(model=key, object=f"{object_id:04X}"):
                 self.assertEqual(models.get_model(key).beacon_by_id[object_id].encode(value).hex(), expected)
 
-    def test_occupancy_vectors_preserve_the_existing_4683_behavior(self):
+    def test_occupancy_battery_uses_spec_object_and_uint8_percentage(self):
         model = models.get_model(models.DEFAULT_MODEL)
-        self.assertEqual({item.object_id: item.property_key for item in model.beacons}, {0x484E: "2.1078", 0x4805: "2.1005", 0x4852: "2.1082", 0x4851: "2.1081", 0x100A: "3.1003"})
+        self.assertEqual({item.object_id: item.property_key for item in model.beacons}, {0x484E: "2.1078", 0x4805: "2.1005", 0x4852: "2.1082", 0x4851: "2.1081", 0x4C03: "3.1003"})
         self.assertEqual(model.beacon_by_id[0x484E].encode(2), b"\x02")
         self.assertEqual(model.beacon_by_id[0x4805].encode(0), b"\x00" * 4)
-        self.assertEqual(model.beacon_by_id[0x100A].encode(100), b"\x64")
+        prop = model.property_by_key["3.1003"]
+        self.assertEqual(prop.type_code, models.U8)
+        self.assertEqual(model.beacon_by_id[0x4C03].object_id, 0x4000 | (prop.siid << 10) | (prop.piid - 1000))
+        for value in (0, 1, 95, 100):
+            self.assertEqual(model.beacon_by_id[0x4C03].encode(prop.validate(value)), bytes([value]))
 
     def test_mini_mapping_keeps_the_measured_oid_exception(self):
         model = models.get_model("xiaomi.sensor_ht.mini")

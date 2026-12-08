@@ -1,6 +1,7 @@
 """Device properties and wire codecs ported from the upstream device examples.
 
-Source revision: e9058f09ad2b1040d8a79d6aa2a7fb79767892a1.
+Base revision: e9058f09ad2b1040d8a79d6aa2a7fb79767892a1.
+Additional sensor definitions: 37de4051cfebc5c0f75ffd29556f7c7e135295df.
 The upstream miot-ble-sdk Non-Commercial License applies to this derived port.
 """
 
@@ -28,10 +29,12 @@ _MODEL_CATEGORIES = {
     "esp32/gas_adv": "binary_sensor", "esp32/smoke_adv": "binary_sensor",
     "esp32/smoke2_adv": "binary_sensor", "esp32/flood2_adv": "binary_sensor",
     "esp32/senpres_adv": "binary_sensor", "esp32/nl1_adv": "binary_sensor",
+    "esp32/occ_es3_adv": "binary_sensor", "esp32/occ_pop2_adv": "binary_sensor",
     "esp32/thermo_gatt": "sensor", "esp32/hcho_adv": "sensor",
     "examples/thermo_t3m": "sensor", "esp32/t3pro_adv": "sensor",
     "esp32/plant_adv": "sensor", "esp32/airm_adv": "sensor",
     "esp32/scale_adv": "sensor",
+    "esp32/ks2_adv": "sensor", "esp32/miao_co2_adv": "sensor",
     "esp32/btn1_adv": "button", "esp32/btn2_adv": "button",
     "esp32/v5kwm_adv": "button", "esp32/ptxsw1_adv": "button",
     "esp32/carlight_adv": "light", "esp32/nightl2_adv": "light",
@@ -281,7 +284,7 @@ _OCCUPANCY = ModelDefinition(
     beacons=(
         BeaconDefinition(0x484E, "2.1078"), BeaconDefinition(0x4805, "2.1005", "f32"),
         BeaconDefinition(0x4852, "2.1082"), BeaconDefinition(0x4851, "2.1081"),
-        BeaconDefinition(0x100A, "3.1003"),
+        BeaconDefinition(0x4C03, "3.1003"),
     ),
     gatt_strategy="fixed_control", source_dir="esp32/occ_adv",
 )
@@ -330,6 +333,68 @@ _COOLER = ModelDefinition(
 )
 
 _SENSOR_MODELS = (
+    ModelDefinition(
+        "linp.sensor_occupy.es2", "领普人体存在传感器 ES3（电池款）", 0x50FB,
+        properties=(
+            _p(2, 1078, "存在状态（0 无人，1..255 有人）", U8, 0, minimum=0, maximum=255, step=1, entity_domains=_BINARY_DOMAINS, semantic="presence"),
+            _p(2, 1005, "光照", FLOAT, 0.0, minimum=0, maximum=10000, step=1, unit="lx", semantic="illuminance"),
+            _p(2, 1079, "无人时长", U8, 0, minimum=0, maximum=255, step=1, unit="min", derived="absent_minutes"),
+            _p(2, 1080, "有人时长", U8, 0, minimum=0, maximum=255, step=1, unit="min", derived="present_minutes"),
+            _p(4, 1003, "电量", U8, 100, minimum=0, maximum=100, step=1, unit="%", semantic="battery"),
+        ),
+        beacons=(
+            BeaconDefinition(0x484E, "2.1078"), BeaconDefinition(0x4805, "2.1005", "f32"),
+            BeaconDefinition(0x484F, "2.1079"), BeaconDefinition(0x4850, "2.1080"),
+            BeaconDefinition(0x100A, "4.1003"),
+        ),
+        limitations=("型号名是 es2，产品名是 ES3。仅转发广播属性，不实现私有感应设置。电量对象沿用上游 0x100A，网关电量待本型号实机验证。",),
+        source_dir="esp32/occ_es3_adv",
+    ),
+    ModelDefinition(
+        "rhj.sensor_occupy.l730d", "乐天派人在传感器 POP2", 0x5BBA,
+        properties=(
+            _p(2, 1078, "存在状态", U8, 0, choices=((0, "无人"), (2, "微动"), (3, "远离"), (4, "接近"), (5, "静态"), (6, "有人"), (7, "进入")), entity_domains=_BINARY_DOMAINS + _CHOICE_DOMAINS, semantic="presence"),
+            _p(2, 1005, "光照", FLOAT, 0.0, minimum=0, maximum=12000, step=1, unit="lx", semantic="illuminance"),
+            _p(2, 1079, "无人时长", U8, 0, minimum=0, maximum=255, step=1, unit="min", derived="absent_minutes"),
+            _p(2, 1080, "有人时长", U8, 0, minimum=0, maximum=255, step=1, unit="min", derived="present_minutes"),
+            _p(0, 3, "广播电量", U8, 100, minimum=0, maximum=100, step=1, unit="%", semantic="battery", spec_visible=False, notify=False),
+        ),
+        beacons=(
+            BeaconDefinition(0x484E, "2.1078"), BeaconDefinition(0x4805, "2.1005", "f32"),
+            BeaconDefinition(0x484F, "2.1079"), BeaconDefinition(0x4850, "2.1080"),
+            BeaconDefinition(0x100A, "0.3"),
+        ),
+        limitations=("二值来源的有人状态映射为 6，不使用小米雷达的 1。官方 Spec 没有电池属性，上游 0x100A 电量仅作为内部广播值，网关接收待本型号实机验证。",),
+        source_dir="esp32/occ_pop2_adv",
+    ),
+    ModelDefinition(
+        "linp.sensor_ht.ks2bb", "领普温湿度计 KS2", 0x520B,
+        properties=(
+            _p(2, 1001, "温度", FLOAT, 25.6, minimum=-30, maximum=100, step=0.1, unit="°C", semantic="temperature"),
+            _p(2, 1002, "湿度", U8, 56, minimum=0, maximum=99, step=1, unit="%", semantic="humidity"),
+            _p(4, 1003, "电量", U8, 100, minimum=0, maximum=100, step=1, unit="%", semantic="battery"),
+        ),
+        beacons=(BeaconDefinition(0x4801, "2.1001", "f32"), BeaconDefinition(0x4802, "2.1002"), BeaconDefinition(0x5003, "4.1003")),
+        events=(
+            EventDefinition("5.e.1012", "单击", 5, 1012, beacon_id=0x560C, codec="single_button"),
+            EventDefinition("5.e.1013", "双击", 5, 1013, beacon_id=0x560D, codec="single_button"),
+            EventDefinition("5.e.1014", "长按", 5, 1014, beacon_id=0x560E, codec="single_button"),
+        ),
+        limitations=("湿度上限按官方 Spec 使用 99%。按键对象经本机 Gateway 3 解析器核对，桥接按键自动化尚未实机验收；不实现私有按键模式和温度单位设置。",),
+        source_dir="esp32/ks2_adv",
+    ),
+    ModelDefinition(
+        "miaomiaoce.airm.co2", "秒秒测二氧化碳检测仪（轻享版）", 0x6BDF,
+        properties=(
+            _p(3, 1001, "温度", FLOAT, 25.6, minimum=-30, maximum=100, step=0.1, unit="°C", semantic="temperature"),
+            _p(3, 1008, "湿度", FLOAT, 55.0, minimum=0, maximum=100, step=1, unit="%", semantic="humidity"),
+            _p(3, 1029, "二氧化碳浓度", U16, 800, minimum=400, maximum=5000, step=100, unit="ppm", semantic="carbon_dioxide"),
+            _p(4, 1003, "电量", U8, 100, minimum=0, maximum=100, step=1, unit="%", semantic="battery"),
+        ),
+        beacons=(BeaconDefinition(0x4C01, "3.1001", "f32"), BeaconDefinition(0x4C08, "3.1008", "f32"), BeaconDefinition(0x4C1D, "3.1029", "u16"), BeaconDefinition(0x5003, "4.1003")),
+        limitations=("支持环境值和电量广播。ebe0ccb0 私有 GATT 的实时推送、对时、指示灯与蜂鸣器控制尚未移植；手机本地连接提示未验收。",),
+        source_dir="esp32/miao_co2_adv",
+    ),
     ModelDefinition(
         "miaomiaoce.sensor_ht.t2", "米家蓝牙温湿度计 2", 0x055B,
         properties=(

@@ -222,6 +222,33 @@ class BeaconTests(unittest.TestCase):
         self.assertEqual(frame[:11].hex(), "585b834678102a5e043bd4")
         self.assertEqual(frame[11:].hex(), "2d68637b563412017f2f64")
 
+    def test_occupancy_battery_encrypts_one_spec_object_without_rebinding(self):
+        original_identity = dict(self.device.identity)
+        for value in (0, 1, 95, 100):
+            with self.subTest(value=value):
+                frame = self.device.beacon(0x4C03, value, 0x12345678)
+                nonce = bytes.fromhex("102a5e043bd4") + struct.pack("<HI", 0x4683, 0x12345678)
+                plain = AESCCM(bytes.fromhex(IDENTITY["bind_key"]), tag_length=4).decrypt(
+                    nonce, frame[5:-7] + frame[-4:], b"\x11"
+                )
+                self.assertEqual(plain, struct.pack("<HB", 0x4C03, 1) + bytes([value]))
+                self.assertEqual(frame[:5].hex(), "4859834678")
+                self.assertEqual(len(frame), 16)
+                self.assertEqual(self.device.identity, original_identity)
+
+    def test_occupancy_battery_rejects_invalid_percentages_and_legacy_object(self):
+        for value in (-1, 101, 1.5, float("inf"), float("nan")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.device.beacon(0x4C03, value, 1)
+        with self.assertRaises(protocol.ProtocolError):
+            self.device.beacon(0x100A, 100, 1)
+
+    def test_occupancy_battery_convenience_api_keeps_spec_property(self):
+        self.device.set_properties(True, battery=95)
+        self.assertEqual(self.device.properties[(3, 1003)], (1, 95))
+        self.assertEqual(protocol.OBJECT_PROPERTIES[0x4C03], (3, 1003))
+        self.assertNotIn(0x100A, protocol.OBJECT_PROPERTIES)
+
     def test_unbound_hello_and_identity_barrier(self):
         unbound = protocol.MiotProtocol(MAC)
         self.assertEqual(unbound.hello(0x78).hex(), "702a834678102a5e043bd41111100100")

@@ -284,6 +284,19 @@ class BridgeTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class SourceStateTests(BridgeTestCase):
+    async def test_existing_radar_config_queues_spec_battery_after_presence(self):
+        runtime = self.runtime(bound=True, lux="sensor.lux")
+        self.hass.states.set("binary_sensor.radar", "on")
+        self.hass.states.set("sensor.lux", "42")
+        original_identity = dict(runtime.protocol.identity)
+        runtime.sync_sources()
+        self.assertEqual(list(runtime._pending_objects), [0x484E, 0x4C03, 0x4805])
+        self.assertEqual(runtime._object_payloads[0x4C03], b"\x64")
+        self.assertNotIn(0x100A, runtime._objects)
+        self.assertEqual(runtime._property_values["3.1003"], 100)
+        self.assertEqual(runtime.protocol.identity, original_identity)
+        self.assertEqual(runtime.mac, MAC)
+
     async def test_unknown_unavailable_and_removed_do_not_become_absence(self):
         for value in ("unknown", "unavailable", None):
             with self.subTest(value=value):
@@ -468,6 +481,25 @@ class PersistenceTests(BridgeTestCase):
 
 
 class ModelMappingTests(BridgeTestCase):
+    async def test_new_presence_models_derive_their_own_duration_properties(self):
+        for model_id, expected_presence in (("linp.sensor_occupy.es2", 1), ("rhj.sensor_occupy.l730d", 6)):
+            with self.subTest(model=model_id):
+                model = bridge.get_model(model_id)
+                mappings = bridge.default_mappings(model, {})
+                mappings["2.1078"] = {"source": "entity", "entity_id": "binary_sensor.presence"}
+                self.hass.states.set("binary_sensor.presence", "on")
+                with patch.object(bridge.time, "monotonic", return_value=100):
+                    runtime = self.model_runtime(model_id, mappings=mappings)
+                runtime.update_duration(280)
+                self.assertEqual(runtime._objects[0x484E], expected_presence)
+                self.assertEqual(runtime._objects[0x4850], 3)
+                self.assertNotIn(0x4851, runtime._objects)
+                self.assertNotIn(0x4852, runtime._objects)
+                self.hass.states.set("binary_sensor.presence", "unavailable")
+                runtime.sync_sources()
+                runtime.update_duration(1000)
+                self.assertNotIn(0x4850, runtime._objects)
+
     async def test_thermometer_getter_aliases_follow_live_values_and_omit_offline_sources(self):
         runtime = self.model_runtime("miaomiaoce.sensor_ht.t2")
         runtime.property_mappings["2.1"] = {"source": "entity", "entity_id": "sensor.temperature"}

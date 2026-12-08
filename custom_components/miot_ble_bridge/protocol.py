@@ -47,7 +47,7 @@ OBJECT_PROPERTIES = {
     0x4805: (2, 1005),
     0x4852: (2, 1082),
     0x4851: (2, 1081),
-    0x100A: (3, 1003),
+    0x4C03: (3, 1003),
 }
 
 
@@ -1261,8 +1261,8 @@ class MiotProtocol:
             0x4852: (0, 2, 5, 10, 30),
             0x4851: (0, 2, 5),
         }
-        if object_id == 0x100A:
-            if value != int(value) or not 0 <= value <= 100:
+        if object_id == 0x4C03:
+            if not math.isfinite(float(value)) or value != int(value) or not 0 <= value <= 100:
                 raise ValueError("Invalid battery percentage")
         elif object_id not in valid or value not in valid[object_id]:
             raise ValueError("Invalid occupancy property")
@@ -1279,7 +1279,7 @@ class MiotProtocol:
         if self.model.model != DEFAULT_MODEL:
             raise ProtocolError("Occupancy convenience API requires the occupancy model")
         current = {}
-        values = {0x484E: presence, 0x4805: lux, 0x4852: no_presence_minutes, 0x4851: presence_minutes, 0x100A: battery}
+        values = {0x484E: presence, 0x4805: lux, 0x4852: no_presence_minutes, 0x4851: presence_minutes, 0x4C03: battery}
         for object_id, value in values.items():
             if value is None or (object_id in (0x4852, 0x4851) and not value):
                 continue
