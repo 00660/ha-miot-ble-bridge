@@ -72,6 +72,40 @@ class SimulatedLegacyAdvertiser(SimulatedAdvertiser, hci.LegacyAdvertiser):
 
 
 class LegacyTests(unittest.IsolatedAsyncioTestCase):
+    def test_ax200_usb_identity_is_specific_and_optional(self):
+        with patch.object(Path, "read_text", return_value="DRIVER=btusb\nPRODUCT=8087/29/1\n") as read:
+            self.assertTrue(hci.is_ax200("hci2"))
+            read.assert_called_once()
+        with patch.object(Path, "read_text", return_value="PRODUCT=8087/290/1\n"):
+            self.assertFalse(hci.is_ax200("hci0"))
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertFalse(hci.is_ax200("hci0"))
+
+    async def test_ax200_rotates_legacy_pdus_with_extended_commands(self):
+        controller = SimulatedLegacyAdvertiser(extended=True)
+        await controller.async_start()
+        self.addAsyncCleanup(controller.async_stop)
+        self.assertEqual(controller.sent, [])
+        for slot, props in ((1, 0x13), (2, 0x12)):
+            controller.sent.clear()
+            await controller.async_configure(slot, f"D4:3B:04:5E:2A:{slot:02X}", slot == 1)
+            await controller.async_set_data(slot, b"abc", b"")
+            self.assertTrue(await controller.async_enable(slot))
+            await controller.async_set_data(slot, b"z" * 31, b"xy")
+            await controller.async_disable(slot)
+            commands = [(struct.unpack_from("<H", packet, 1)[0], packet[4:]) for packet in controller.sent]
+            self.assertEqual(commands, [
+                (0x2036, bytes((1, props, 0)) + bytes.fromhex(
+                    "a00000 a00000 07 01 00 000000000000 00 7f 01 00 01 00 00")),
+                (0x2035, bytes((1, slot)) + bytes.fromhex("2a5e043bd4")),
+                (0x2037, b"\x01\x03\x01\x03abc"),
+                (0x2038, b"\x01\x03\x01\x00"),
+                (0x2039, b"\x01\x01\x01\x00\x00\x00"),
+                (0x2037, b"\x01\x03\x01\x1f" + b"z" * 31),
+                (0x2038, b"\x01\x03\x01\x02xy"),
+                (0x2039, b"\x00\x01\x01\x00\x00\x00"),
+            ])
+
     async def test_recent_connectable_identity_owns_a_late_connection_until_disconnect(self):
         events = []
         controller = SimulatedLegacyAdvertiser(event_callback=events.append)
@@ -126,10 +160,10 @@ class LegacyTests(unittest.IsolatedAsyncioTestCase):
             await controller.async_stop()
 
     async def test_late_connection_during_new_advertising_setup_prevents_enable(self):
-        for stop_opcode in (0x2005, 0x2006, 0x2008, 0x2009):
+        for stop_opcode in (0x2005, 0x2006, 0x2008, 0x2009, 0x2036, 0x2035, 0x2037, 0x2038):
             with self.subTest(opcode=stop_opcode):
                 events = []
-                controller = SimulatedLegacyAdvertiser(event_callback=events.append)
+                controller = SimulatedLegacyAdvertiser(event_callback=events.append, extended=stop_opcode >= 0x2035)
                 await controller.async_start()
                 try:
                     await controller.async_configure(1, "D4:3B:04:5E:2A:10", True)
@@ -190,8 +224,13 @@ class LegacyTests(unittest.IsolatedAsyncioTestCase):
                     await controller.async_stop()
 
     async def test_connection_after_enable_reply_uses_new_identity_before_worker_resumes(self):
+        for extended in (False, True):
+            with self.subTest(extended=extended):
+                await self._check_connection_after_enable(extended)
+
+    async def _check_connection_after_enable(self, extended):
         events = []
-        controller = SimulatedLegacyAdvertiser(event_callback=events.append)
+        controller = SimulatedLegacyAdvertiser(event_callback=events.append, extended=extended)
         await controller.async_start()
         try:
             await controller.async_configure(1, "D4:3B:04:5E:2A:10", True)
@@ -204,7 +243,7 @@ class LegacyTests(unittest.IsolatedAsyncioTestCase):
 
             async def connection_after_reply(packet):
                 await original_send(packet)
-                if struct.unpack_from("<H", packet, 1)[0] == 0x200A and packet[4:] == b"\x01":
+                if struct.unpack_from("<H", packet, 1)[0] == (0x2039 if extended else 0x200A) and packet[4:5] == b"\x01":
                     controller.incoming.put_nowait(connection_event(102))
 
             controller._async_send = connection_after_reply

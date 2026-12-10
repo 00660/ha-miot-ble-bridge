@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
+from pathlib import Path
 import re
 import socket
 import struct
@@ -30,6 +31,21 @@ _LE_SET_ADVERTISING_PARAMETERS = 0x2006
 _LE_SET_ADVERTISING_DATA = 0x2008
 _LE_SET_SCAN_RESPONSE_DATA = 0x2009
 _LE_SET_ADVERTISING_ENABLE = 0x200A
+_LE_SET_ADV_SET_RANDOM_ADDRESS = 0x2035
+_LE_SET_EXT_ADV_PARAMETERS = 0x2036
+_LE_SET_EXT_ADV_DATA = 0x2037
+_LE_SET_EXT_SCAN_RESPONSE_DATA = 0x2038
+_LE_SET_EXT_ADV_ENABLE = 0x2039
+_EXT_HANDLE = 1  # One set for all rotated identities, after BlueZ's idle check.
+
+
+def is_ax200(adapter: str) -> bool:
+    """Read the USB interface identity, including inside a USB passthrough VM."""
+    try:
+        info = Path(f"/sys/class/bluetooth/{adapter}/device/uevent").read_text()
+    except OSError:
+        return False
+    return any(line.startswith("PRODUCT=8087/29/") for line in info.splitlines())
 
 
 class HciError(Exception):
@@ -503,8 +519,9 @@ class VendorAdvertiser:
 class LegacyAdvertiser(VendorAdvertiser):
     """Reuse the standard advertiser for one static random identity at a time."""
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args, extended: bool = False, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self._extended = extended
         self._recent_connectable: tuple[int, float] | None = None
         self._enabling_instance: int | None = None
 
@@ -516,6 +533,9 @@ class LegacyAdvertiser(VendorAdvertiser):
     async def async_start(self) -> None:
         if self._socket is None:
             await self._async_start_transport()
+            # Extended sets do not exist yet after the dedicated adapter reset.
+            if self._extended:
+                return
             # Clear the standard advertiser after the BlueZ ownership check.
             await self._async_disable_radio()
 
@@ -532,14 +552,56 @@ class LegacyAdvertiser(VendorAdvertiser):
             mac.upper(), connectable, interval=struct.unpack_from("<H", parameters, 1)[0],
         )
 
+    async def _write_data(self, payload: bytes, *, scan: bool = False) -> None:
+        if self._extended:
+            # Complete data, no fragmentation. Omit the legacy command's padding.
+            opcode = _LE_SET_EXT_SCAN_RESPONSE_DATA if scan else _LE_SET_EXT_ADV_DATA
+            await self._command(opcode, bytes((_EXT_HANDLE, 3, 1)) + payload[:1 + payload[0]])
+        else:
+            await self._command(_LE_SET_SCAN_RESPONSE_DATA if scan else _LE_SET_ADVERTISING_DATA, payload)
+
+    async def _set_enabled(self, enabled: bool) -> None:
+        if self._extended:
+            # Address just our set, never disable all controller advertisements.
+            await self._command(
+                _LE_SET_EXT_ADV_ENABLE, bytes((enabled, 1, _EXT_HANDLE, 0, 0, 0)),
+                stopping_cleanup=self._stopping,
+            )
+        else:
+            await self._command(_LE_SET_ADVERTISING_ENABLE, bytes((enabled,)), stopping_cleanup=self._stopping)
+
+    async def _program_identity(self, config: _Instance) -> None:
+        address = _address_bytes(config.mac)
+        if self._extended:
+            # Keep ADV_IND / ADV_SCAN_IND on LE 1M. The controller must know
+            # the set before it will accept that set's static random address.
+            properties = 0x13 if config.connectable else 0x12
+            interval = config.interval.to_bytes(3, "little")
+            params = (
+                struct.pack("<BH", _EXT_HANDLE, properties) + interval * 2
+                + bytes((7, 1, 0)) + bytes(6)  # All channels, random own address, no peer.
+                + bytes((0, 0x7F, 1, 0, 1, 0, 0))  # No filter, default power, LE 1M.
+            )
+            await self._command(_LE_SET_EXT_ADV_PARAMETERS, params)
+            if not self._handle_instances:
+                await self._command(_LE_SET_ADV_SET_RANDOM_ADDRESS, bytes((_EXT_HANDLE,)) + address)
+        else:
+            await self._command(_LE_SET_RANDOM_ADDRESS, address)
+            if not self._handle_instances:
+                params = struct.pack(
+                    "<HHBB7xBB", config.interval, config.interval,
+                    0x00 if config.connectable else 0x02, 0x01, 0x07, 0x00,
+                )
+                await self._command(_LE_SET_ADVERTISING_PARAMETERS, params)
+
     async def async_set_data(self, instance: int, data: bytes, scan_response: bytes = b"") -> None:
         config = self._instances[instance]
         data = advertising_data(instance, data)[1:-1]
         scan = advertising_data(instance, scan_response, scan_response=True)[1:-1]
         if instance in self._enabled:
-            await self._command(_LE_SET_ADVERTISING_DATA, data)
+            await self._write_data(data)
             if config.scan_response != scan:
-                await self._command(_LE_SET_SCAN_RESPONSE_DATA, scan)
+                await self._write_data(scan, scan=True)
         config.data = data
         config.scan_response = scan
 
@@ -552,25 +614,18 @@ class LegacyAdvertiser(VendorAdvertiser):
                 raise HciError("The standard advertiser already has an active identity")
             if not config.data or config.scan_response is None:
                 raise HciError("Set advertising data before enabling the standard advertiser")
-            await self._command(_LE_SET_RANDOM_ADDRESS, _address_bytes(config.mac))
+            await self._program_identity(config)
             if self._handle_instances:
                 return False
-            params = struct.pack(
-                "<HHBB7xBB", config.interval, config.interval,
-                0x00 if config.connectable else 0x02, 0x01, 0x07, 0x00,
-            )
-            await self._command(_LE_SET_ADVERTISING_PARAMETERS, params)
+            await self._write_data(config.data)
             if self._handle_instances:
                 return False
-            await self._command(_LE_SET_ADVERTISING_DATA, config.data)
-            if self._handle_instances:
-                return False
-            await self._command(_LE_SET_SCAN_RESPONSE_DATA, config.scan_response)
+            await self._write_data(config.scan_response, scan=True)
             if self._handle_instances:
                 return False
             self._enabling_instance = instance
             try:
-                await self._command(_LE_SET_ADVERTISING_ENABLE, b"\x01")
+                await self._set_enabled(True)
             except HciCommandError as error:
                 self._enabled.discard(instance)
                 if error.status == 0x0C and self._handle_instances:
@@ -595,17 +650,15 @@ class LegacyAdvertiser(VendorAdvertiser):
 
     async def _async_disable_radio(self) -> None:
         try:
-            await self._command(
-                _LE_SET_ADVERTISING_ENABLE, b"\x00", stopping_cleanup=self._stopping,
-            )
+            await self._set_enabled(False)
         except HciCommandError as error:
             # Some Broadcom controllers report Command Disallowed when already idle.
-            if error.status != 0x0C:
+            if self._extended or error.status != 0x0C:
                 raise
 
     def _command_completed(self, command: _Command, event: CommandEvent) -> None:
-        if (event.complete and event.status == 0 and command.opcode == _LE_SET_ADVERTISING_ENABLE
-                and command.payload == b"\x01" and self._enabling_instance is not None
+        if (event.complete and event.status == 0 and command.opcode in (_LE_SET_ADVERTISING_ENABLE, _LE_SET_EXT_ADV_ENABLE)
+                and command.payload[:1] == b"\x01" and self._enabling_instance is not None
                 and not self._handle_instances):
             # Commit before the reader consumes a following Connection Complete.
             self._enabled.add(self._enabling_instance)
