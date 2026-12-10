@@ -24,6 +24,7 @@
 - Linux、BlueZ、HA 本机蓝牙适配器，以及可访问的 system DBus。HA 容器需具备访问蓝牙 HCI 的权限和 `/run/dbus` 挂载。
 - 集成优先使用 Android vendor HCI multi-adv 和每个广告实例独立的随机地址。QCA6174 已验证支持该方式，可用硬件实例数决定设备数量。
 - 集成启动时自动探测控制器的厂商多实例能力。控制器不支持独立实例或未回应探测时，集成自动尝试标准 BLE 分时广播。该模式需要专用适配器，会临时停用此适配器的 HA 本机扫描项，退出或启动失败时恢复。BlueZ 继续提供 GATT 服务。其他本机广播或连接占用需要先释放。依赖此适配器扫描的 BLE 设备可通过另一适配器或 Bluetooth Proxy 保持接收。
+- Intel AX200（USB `8087:0029`）使用标准扩展广播指令发送传统 BLE 广播包，仍按 `legacy_rotation` 分时轮播。需要 HA 能读取对应控制器的 `/sys/class/bluetooth/hci*/device/uevent`。已验证领普 KS2 配对和重载后保留绑定，多设备并发及网关持续上报仍待验证。
 - HA 2026.9.4 或更新。使用 HA 自带 `cryptography` 和 Bluetooth 集成的 `dbus-fast`，不需要另行安装旧 Python 或 ESPHome。
 
 ESPHome Bluetooth Proxy 是扫描及连接代理，不能代替这里的主机广播功能。

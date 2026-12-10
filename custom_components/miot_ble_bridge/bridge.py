@@ -34,7 +34,7 @@ from .const import (
     STATUS_SOURCE_OFFLINE,
     STATUS_UNPAIRED,
 )
-from .hci import BluetoothEvent, HciError, HciUnsupportedError, LegacyAdvertiser, VendorAdvertiser
+from .hci import BluetoothEvent, HciError, HciUnsupportedError, LegacyAdvertiser, VendorAdvertiser, is_ax200
 from .mappings import action_service_call, default_mappings, property_service_call, read_entity_value
 from .models import DEFAULT_MODEL, get_model
 from .protocol import CounterLease, MiotProtocol, ProtocolError
@@ -656,11 +656,16 @@ class BridgeManager:
         return "legacy_rotation" if isinstance(self.advertiser, LegacyAdvertiser) else "vendor_multi"
 
     async def _async_start_bluetooth(self) -> None:
-        try:
-            await self.advertiser.async_start()
-        except HciUnsupportedError as error:
-            self.advertiser = LegacyAdvertiser(self.adapter, event_callback=self._hci_event)
-            _LOGGER.info("%s using legacy advertising rotation: %s", self.adapter, error)
+        # AX200 answers the vendor probe but rejects FD54 and legacy 2006.
+        if await asyncio.to_thread(is_ax200, self.adapter):
+            self.advertiser = LegacyAdvertiser(self.adapter, event_callback=self._hci_event, extended=True)
+            _LOGGER.info("%s using extended HCI commands for AX200 rotation", self.adapter)
+        else:
+            try:
+                await self.advertiser.async_start()
+            except HciUnsupportedError as error:
+                self.advertiser = LegacyAdvertiser(self.adapter, event_callback=self._hci_event)
+                _LOGGER.info("%s using legacy advertising rotation: %s", self.adapter, error)
         try:
             await self.server.async_start()
             if isinstance(self.advertiser, LegacyAdvertiser):

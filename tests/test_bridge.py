@@ -913,7 +913,21 @@ class ModelConnectionTests(BridgeTestCase):
             self.assertEqual(list(second._event_objects), [event])
         await asyncio.gather(*tuple(self.manager._event_tasks))
 
-    async def test_only_unsupported_vendor_advertising_selects_legacy(self):
+    async def test_ax200_skips_vendor_probe_and_checks_ownership_before_start(self):
+        vendor = self.manager.advertiser
+        vendor.async_start = AsyncMock()
+        self.manager.server.async_require_idle_advertising = AsyncMock()
+        with patch.object(bridge, "is_ax200", return_value=True), \
+                patch.object(bridge.LegacyAdvertiser, "async_start", new_callable=AsyncMock) as start:
+            await self.manager._async_start_bluetooth()
+            vendor.async_start.assert_not_awaited()
+            self.assertEqual(self.manager.advertising_mode, "legacy_rotation")
+            self.assertTrue(self.manager.advertiser._extended)
+            self.manager.server.async_require_idle_advertising.assert_awaited_once_with(self.hass)
+            start.assert_awaited_once()
+
+    @patch.object(bridge, "is_ax200", return_value=False)
+    async def test_only_unsupported_vendor_advertising_selects_legacy(self, _detect):
         original = self.manager.advertiser
         original.async_start = AsyncMock()
         self.manager.server.async_require_idle_advertising = AsyncMock()
